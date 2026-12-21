@@ -1,0 +1,42 @@
+services:
+  web1:
+    image: web
+    expose:
+      - "81"
+      - "82"
+    environment:
+      WEB_PORTS: "81 82"
+      VIRTUAL_HOST_MULTIPORTS: |-
+        multiports.nginx-proxy.example:
+          "/internal":
+            port: 81
+            dest: "/"
+            network_access: internal
+          "/default":
+            port: 82
+            dest: "/"
+          "/invalid":
+            port: 81
+            dest: "/"
+            network_access: intranet
+
+  web2:
+    image: web
+    expose:
+      - "83"
+      - "84"
+    environment:
+      WEB_PORTS: "83 84"
+      NETWORK_ACCESS: internal
+      VIRTUAL_HOST_MULTIPORTS: |-
+        multiports-env.nginx-proxy.example:
+          "/":
+            port: 83
+          "/external":
+            port: 84
+            dest: "/"
+            network_access: external
+          "/false":
+            port: 83
+            dest: "/"
+            network_access: false
