@@ -79,9 +79,10 @@ hostname:
     port: int
     proto: string
     dest: string
+    snippets: string
 ```
 
-For each hostname entry, `external_http_port`, `external_https_port`, `path`, `port`, `proto` and `dest` are optional and are assigned default values when missing:
+For each hostname entry, `external_http_port`, `external_https_port`, `path`, `port`, `proto`, `dest` and `snippets` are optional and are assigned default values when missing:
 
 - `external_http_port` = global `HTTP_PORT` value (default: 80)
 - `external_https_port` = global `HTTPS_PORT` value (default: 443)
@@ -89,6 +90,9 @@ For each hostname entry, `external_http_port`, `external_https_port`, `path`, `p
 - `port` = default port
 - `proto` = "http"
 - `dest` = ""
+- `snippets` = container's `PROXY_SNIPPETS` value (or no snippets if unset)
+
+The `snippets` option applies named location configuration snippets to that path; see [Location snippets](#location-snippets) for details.
 
 The `external_http_port` and `external_https_port` options define the external port on which the virtual host is accessible. See [Per-container external ports](#per-container-external-ports) for more details and examples.
 
@@ -1205,6 +1209,60 @@ location / {
 }
 ```
 
+### Location snippets
+
+Operators can define reusable Nginx `location` snippets under `/etc/nginx/snippets/<name>.conf` and let proxied containers opt into them by name, without having to maintain per-host `vhost.d` files.
+
+For example, create a snippet file for Server-Sent Events:
+
+```nginx
+# snippets/sse.conf
+proxy_buffering off;
+proxy_read_timeout 1h;
+```
+
+Mount the snippets directory into `/etc/nginx/snippets` on the proxy container, then opt in from proxied containers either container-wide with `PROXY_SNIPPETS` or per path with the `snippets` key in `VIRTUAL_HOST_MULTIPORTS`:
+
+```yaml
+services:
+  nginx-proxy:
+    image: nginxproxy/nginx-proxy
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/tmp/docker.sock:ro
+      - ./snippets:/etc/nginx/snippets:ro
+
+  app:
+    image: my-app
+    environment:
+      VIRTUAL_HOST: app.example.com
+      PROXY_SNIPPETS: "sse, large-uploads"
+
+  api:
+    image: my-api
+    environment:
+      PROXY_SNIPPETS: sse
+      VIRTUAL_HOST_MULTIPORTS: |-
+        api.example.com:
+          "/events":
+            port: 8080
+          "/upload":
+            port: 8080
+            snippets: "large-uploads"
+          "/health":
+            port: 8080
+            snippets: ""
+```
+
+Snippet values are comma-separated lists of names; surrounding whitespace and empty entries are ignored. Each matching snippet emits `include /etc/nginx/snippets/<name>.conf;` in the listed order inside the generated `location` block (after `network_internal.conf` and before the upstream `*_pass` directive). Locations replaced by a `_location_override` file do not receive snippets.
+
+- **Precedence:** A per-path `snippets` key in `VIRTUAL_HOST_MULTIPORTS` replaces (rather than extends) the container's `PROXY_SNIPPETS` for that path. Setting `snippets: ""` disables snippets for that path. When multiple containers share the same host and path, the first processed per-path `snippets` key wins; otherwise, the first `PROXY_SNIPPETS` value found is used.
+- **Name rules:** Snippet names must match `^[A-Za-z0-9_-]+$`. Invalid names are skipped and reported as a `# /!\ WARNING:` comment in the generated configuration.
+- **Missing files:** Before adding an `include`, the template checks whether `/etc/nginx/snippets/<name>.conf` exists. Missing snippet files are skipped with a `# /!\ WARNING:` comment so Nginx does not reject the generated configuration.
+
+In a [separate containers setup](#separate-containers), mount `/etc/nginx/snippets` on both the `docker-gen` container (so the template can check whether each snippet file exists) and the `nginx` container (so Nginx can include the files).
+
 ### Per-VIRTUAL_HOST `server_tokens` configuration
 
 Per virtual-host `servers_tokens` directive can be configured by passing appropriate value to the `SERVER_TOKENS` environment variable. Please see the [nginx http_core module configuration](https://nginx.org/en/docs/http/ngx_http_core_module.html#server_tokens) for more details.
@@ -1500,6 +1558,7 @@ Configuration available on each proxied container, either by environment variabl
 | [`NETWORK_ACCESS`](#internet-vs-local-network-access) | n/a | `external` |
 | n/a | [`com.github.nginx-proxy.nginx-proxy.non-get-redirect`](#how-ssl-support-works) | global (proxy) value |
 | n/a | [`com.github.nginx-proxy.nginx-proxy.ocsp-stapling.enable`](#ocsp-stapling) | global (proxy) value |
+| [`PROXY_SNIPPETS`](#location-snippets) | n/a | no default value |
 | [`SERVER_TOKENS`](#per-virtual_host-server_tokens-configuration) | n/a | no default value |
 | [`SSL_POLICY`](#how-ssl-support-works) | n/a | global (proxy) value |
 | n/a | [`com.github.nginx-proxy.nginx-proxy.ssl_verify_client`](#optional-ssl_verify_client) | `on` |
@@ -1527,6 +1586,7 @@ In the following tables, `<VIRTUAL_HOST>` is the value of the `VIRTUAL_HOST` env
 | [`/etc/nginx/toplevel.conf.d/<custom_name>.conf`](#tcp-and-udp-stream) | Custom Nginx configuration, augmenting the default Nginx settings. |
 | [`/usr/share/nginx/html/errors/50x.html`](#custom-error-page) | Custom error page for 50x errors, replacing the default error page. |
 | [`/etc/nginx/network_internal.conf`](#internet-vs-local-network-access) | Internal-network access rules used by `NETWORK_ACCESS=internal`. In a separate containers setup, provide this file to nginx; it is included in the dockergen image. |
+| [`/etc/nginx/snippets/<name>.conf`](#location-snippets) | Reusable `location` configuration snippet opted into via `PROXY_SNIPPETS` or `VIRTUAL_HOST_MULTIPORTS` `snippets`. |
 
 #### Per-VIRTUAL_HOST configuration
 

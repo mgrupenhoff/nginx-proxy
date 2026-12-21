@@ -296,6 +296,9 @@
         # Only allow traffic from internal clients
         include /etc/nginx/network_internal.conf;
         {{- end }}
+        {{- range $snippet := $vpath.snippets }}
+        include /etc/nginx/snippets/{{ $snippet }}.conf;
+        {{- end }}
 
         {{ $proto := $vpath.proto }}
         {{ $upstream := $vpath.upstream }}
@@ -658,6 +661,10 @@ proxy_set_header Proxy "";
                 {{- $_ := set $path_data "proto" $proto }}
             {{- end }}
 
+            {{- if and (hasKey $vpath "snippets") (not (hasKey $path_data "snippets_raw")) }}
+                {{- $_ := set $path_data "snippets_raw" ($vpath.snippets | default "" | toString) }}
+            {{- end }}
+
             {{- $_ := set $paths $path $path_data }}
         {{- end }}
 
@@ -746,6 +753,34 @@ proxy_set_header Proxy "";
         {{- $loadbalance := groupByLabel $vpath_containers "com.github.nginx-proxy.nginx-proxy.loadbalance" | keys | first }}
         {{- $keepalive := groupByLabel $vpath_containers "com.github.nginx-proxy.nginx-proxy.keepalive" | keys | first | default "auto" }}
 
+        {{- /* Get the snippets defined per path in VIRTUAL_HOST_MULTIPORTS, falling back to container-wide PROXY_SNIPPETS. */}}
+        {{- $snippets_raw := "" }}
+        {{- if hasKey $vpath_data "snippets_raw" }}
+            {{- $snippets_raw = get $vpath_data "snippets_raw" }}
+            {{- $_ := unset $vpath_data "snippets_raw" }}
+        {{- else }}
+            {{- $snippets_raw = groupByKeys $vpath_containers "Env.PROXY_SNIPPETS" | first | default "" }}
+        {{- end }}
+        {{- $snippets := list }}
+        {{- range $snippet_item := splitList "," $snippets_raw }}
+            {{- $snippet := trim $snippet_item }}
+            {{- if not $snippet }}
+                {{- continue }}
+            {{- end }}
+            {{- if not (regexMatch "^[A-Za-z0-9_-]+$" $snippet) }}
+# /!\ WARNING: Invalid snippet name {{ printf "%q" $snippet }} for {{ $hostname }} (path {{ $path }}); skipping.
+                {{- continue }}
+            {{- end }}
+            {{- $snippet_file := printf "/etc/nginx/snippets/%s.conf" $snippet }}
+            {{- if not (exists $snippet_file) }}
+# /!\ WARNING: Snippet {{ printf "%q" $snippet }} not found at {{ $snippet_file }} for {{ $hostname }} (path {{ $path }}); skipping.
+                {{- continue }}
+            {{- end }}
+            {{- if not (has $snippet $snippets) }}
+                {{- $snippets = append $snippets $snippet }}
+            {{- end }}
+        {{- end }}
+
         {{- $upstream := $upstream_name }}
         {{- if (not (eq $path "/")) }}
             {{- $sum := sha1 $path }}
@@ -756,6 +791,9 @@ proxy_set_header Proxy "";
         {{- $_ := set $vpath_data "upstream" $upstream }}
         {{- $_ := set $vpath_data "loadbalance" $loadbalance }}
         {{- $_ := set $vpath_data "keepalive" $keepalive }}
+        {{- if $snippets }}
+            {{- $_ := set $vpath_data "snippets" $snippets }}
+        {{- end }}
         {{- $_ := set $vhost_data.paths $path $vpath_data }}
 
         {{ $vhost_containers = concat $vhost_containers $vpath_containers }}
