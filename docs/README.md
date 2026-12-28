@@ -79,9 +79,10 @@ hostname:
     port: int
     proto: string
     dest: string
+    network_access: string
 ```
 
-For each hostname entry, `external_http_port`, `external_https_port`, `path`, `port`, `proto` and `dest` are optional and are assigned default values when missing:
+For each hostname entry, `external_http_port`, `external_https_port`, `path`, `port`, `proto`, `dest` and `network_access` are optional and are assigned default values when missing:
 
 - `external_http_port` = global `HTTP_PORT` value (default: 80)
 - `external_https_port` = global `HTTPS_PORT` value (default: 443)
@@ -89,8 +90,11 @@ For each hostname entry, `external_http_port`, `external_https_port`, `path`, `p
 - `port` = default port
 - `proto` = "http"
 - `dest` = ""
+- `network_access` = the container's `NETWORK_ACCESS` value, or the global `DEFAULT_NETWORK_ACCESS` value (default: "external")
 
 The `external_http_port` and `external_https_port` options define the external port on which the virtual host is accessible. See [Per-container external ports](#per-container-external-ports) for more details and examples.
+
+The `network_access` option restricts a single path to the internal network (`internal`) or opens it to the public internet (`external`), overriding `NETWORK_ACCESS` and `DEFAULT_NETWORK_ACCESS` for that path. See [Internet vs. Local Network Access](#internet-vs-local-network-access) for more details.
 
 > [!NOTE]
 > When multiple containers share the same hostname using different configuration methods (e.g., one using `VIRTUAL_HOST_MULTIPORTS` and another using `VIRTUAL_HOST` with `EXTERNAL_*_PORT`), the external port settings from `VIRTUAL_HOST_MULTIPORTS` take precedence for the entire virtual host. This means all paths under that hostname will use the external ports defined in `VIRTUAL_HOST_MULTIPORTS`, even paths from containers that specified different values via `EXTERNAL_*_PORT` environment variables.
@@ -350,6 +354,21 @@ deny all;
 When internal-only access is enabled, external clients will be denied with an `HTTP 403 Forbidden`
 
 To restrict every container to the internal network unless it says otherwise, set `DEFAULT_NETWORK_ACCESS=internal` on the `nginx-proxy` container (or on the docker-gen container in a [separate containers setup](#separate-containers)). Containers that should stay reachable from the public internet then opt out with `NETWORK_ACCESS=external`. `DEFAULT_NETWORK_ACCESS` accepts `external` (the default) or `internal`; any other value is treated as `external`, with a warning in the generated configuration.
+
+A container using [`VIRTUAL_HOST_MULTIPORTS`](#multiple-ports) can also set `network_access` on each path, for example to expose a single public endpoint of an otherwise internal service. The value of a path takes precedence over the container's `NETWORK_ACCESS` value, which takes precedence over `DEFAULT_NETWORK_ACCESS`. The value applies to the whole `location` block, including any other container proxied on the same host and path. Any other `network_access` value is ignored, with a warning in the generated configuration.
+
+```yaml
+services:
+  app:
+    image: somerepo/app
+    environment:
+      NETWORK_ACCESS: internal
+      VIRTUAL_HOST_MULTIPORTS: |-
+        app.example.org:
+          "/":
+          "/webhook":
+            network_access: external
+```
 
 In a [separate containers setup](#separate-containers), mount the internal-network file on the nginx container at `/etc/nginx/network_internal.conf` when using `NETWORK_ACCESS=internal` or `DEFAULT_NETWORK_ACCESS=internal`. The dockergen image includes the default file, but the official nginx image does not. Without the file on nginx, nginx cannot load the generated configuration. The template checks for the file in the docker-gen container, not in nginx.
 
