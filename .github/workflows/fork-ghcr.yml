@@ -1,8 +1,8 @@
 name: Build and publish fork image to ghcr.io
 
-# Fork-only: pushing a tag such as 1.11.9-mg.1 builds the Debian image and
-# publishes it to ghcr.io/<owner>/nginx-proxy, tagged with the git tag and
-# "latest". Nothing is published to Docker Hub.
+# Fork-only: pushing a tag such as 1.11.9-mg.1 builds the Debian image for
+# amd64 and arm64 and publishes it to ghcr.io/<owner>/nginx-proxy, tagged with
+# the git tag and "latest". Nothing is published to Docker Hub.
 
 permissions:
   contents: read
@@ -46,6 +46,9 @@ jobs:
           flavor: |
             latest=false
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -65,7 +68,7 @@ jobs:
           build-args: |
             NGINX_PROXY_VERSION=${{ steps.nginx-proxy_version.outputs.VERSION }}
             DOCKER_GEN_VERSION=${{ steps.docker-gen_version.outputs.VERSION }}
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.docker_meta.outputs.tags }}
           labels: ${{ steps.docker_meta.outputs.labels }}
