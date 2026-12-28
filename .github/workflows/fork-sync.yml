@@ -1,0 +1,120 @@
+name: Sync fork with upstream
+
+# Fork-only: merges upstream's main into this fork's main once a day. If the
+# merge is clean and the tests pass, main is updated and the next -mg.N tag is
+# pushed, which makes fork-ghcr.yml publish the image. Otherwise main is left
+# alone, a pull request is opened and this run fails so that GitHub sends an
+# email. While that pull request is open, the sync is paused.
+#
+# SYNC_TOKEN is a fine-grained token for this repository with write access to
+# contents, pull requests and workflows. The built-in token can't push changes
+# to workflow files, and what it pushes doesn't trigger other workflows.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 9 * * *"
+
+permissions:
+  contents: read
+  actions: write
+  checks: read
+
+concurrency:
+  group: fork-sync
+
+env:
+  GH_REPO: ${{ github.repository }}
+  SYNC_BRANCH: upstream-sync
+
+jobs:
+  sync:
+    name: Merge, test and tag
+    if: github.repository == 'mgrupenhoff/nginx-proxy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Check for upstream changes
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          git remote add upstream https://github.com/nginx-proxy/nginx-proxy.git
+          git fetch --tags upstream main
+
+          open_pr=$(gh pr list --head "$SYNC_BRANCH" --state open --json url --jq '.[].url')
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream."
+          elif [ -n "$open_pr" ]; then
+            echo "::warning::Sync is paused until $open_pr is merged or closed."
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream
+        id: merge
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git merge --no-edit upstream/main; then
+            git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
+          else
+            git merge --abort
+            git push --force origin "upstream/main:refs/heads/$SYNC_BRANCH"
+            echo "::error::Upstream's changes conflict with this fork's."
+            exit 1
+          fi
+
+      - name: Run the tests
+        if: steps.check.outputs.needed == 'true'
+        env:
+          # gh run watch doesn't support fine-grained tokens
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run test.yml --ref "$SYNC_BRANCH"
+
+          for _ in {1..30}; do
+            sleep 5
+            run_id=$(gh run list --workflow test.yml --event workflow_dispatch \
+              --commit "$(git rev-parse HEAD)" --json databaseId --jq '.[0].databaseId // empty')
+            [ -z "$run_id" ] || break
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::The test run didn't start."
+            exit 1
+          fi
+
+          gh run watch "$run_id" --interval 30 --exit-status > /dev/null
+
+      - name: Update main and tag the image version
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          version=$(git describe --tags --abbrev=0 --match '[0-9]*' --exclude '*-mg.*' upstream/main)
+          last=$(git tag --list "$version-mg.*" | sed 's/.*-mg\.//' | sort -n | tail -1)
+          tag="$version-mg.$((${last:-0} + 1))"
+
+          git tag -a "$tag" -m "$tag"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          git push origin --delete "$SYNC_BRANCH"
+
+      - name: Open a pull request
+        if: failure() && steps.check.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REASON: ${{ steps.merge.outcome == 'failure' && 'the merge failed, probably because of conflicts' || 'the tests or the final push failed' }}
+        run: |
+          gh pr create --base main --head "$SYNC_BRANCH" \
+            --title "Sync with upstream" \
+            --body "The automatic sync stopped because $REASON. See $RUN_URL
+
+          Merge this with a merge commit, not a squash or rebase, then push the next \`-mg.N\` tag to publish the image. The sync is paused while this pull request is open."
