@@ -1,0 +1,23 @@
+services:
+  multi:
+    image: web
+    expose:
+      - "81"
+      - "82"
+      - "83"
+    environment:
+      WEB_PORTS: "81 82 83"
+      PROXY_SNIPPETS: one
+      VIRTUAL_HOST_MULTIPORTS: |-
+        multi.nginx-proxy.example:
+          "/override":
+            port: 81
+            dest: "/"
+            snippets: "two"
+          "/inherit":
+            port: 82
+            dest: "/"
+          "/none":
+            port: 83
+            dest: "/"
+            snippets: ""
