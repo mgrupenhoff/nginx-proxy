@@ -53,6 +53,20 @@
 
 {{- $_ := set $globals "config" $config }}
 
+{{- /* Report invalid NETWORK_ACCESS values once; the vhosts loop ignores them. */}}
+{{- range $value, $containers := groupBy $globals.containers "Env.NETWORK_ACCESS" }}
+    {{- if or (not $value) (eq $value "external" "internal") }}
+        {{- continue }}
+    {{- end }}
+    {{- $container_names := list }}
+    {{- range $container := $containers }}
+        {{- $container_names = append $container_names $container.Name }}
+    {{- end }}
+    {{- $container_names = $container_names | uniq | sortAlpha }}
+# /!\ WARNING: NETWORK_ACCESS must be "external" or "internal", got {{ printf "%q" $value }} on {{ len $container_names | plural "this container" "those containers" }}: {{ $container_names | join ", " }}.
+#              Ignoring it.
+{{- end }}
+
 {{- $_ := set $globals "vhosts" (dict) }}
 {{- $_ := set $globals "networks" (dict) }}
 
@@ -763,10 +777,36 @@ proxy_set_header Proxy "";
         {{- end }}
 
         {{- /*
-             * Get the network_access defined for this path in VIRTUAL_HOST_MULTIPORTS, then the NETWORK_ACCESS
-             * defined by containers w/ the same vhost and path, falling back to DEFAULT_NETWORK_ACCESS.
+             * Resolve the path's network access: per-path network_access in
+             * VIRTUAL_HOST_MULTIPORTS first, then the containers' valid
+             * NETWORK_ACCESS values ("internal" wins if containers disagree;
+             * invalid values were reported at the top), falling back to
+             * DEFAULT_NETWORK_ACCESS.
              */}}
-        {{- $network_tag := $vpath_data.network_tag | default (groupByKeys $vpath_containers "Env.NETWORK_ACCESS" | first) | default $globals.config.default_network_access }}
+        {{- $network_tag := $vpath_data.network_tag }}
+        {{- if not $network_tag }}
+            {{- $network_access_containers := dict }}
+            {{- range $value, $containers := groupBy $vpath_containers "Env.NETWORK_ACCESS" }}
+                {{- if not (eq $value "external" "internal") }}
+                    {{- continue }}
+                {{- end }}
+                {{- $container_names := list }}
+                {{- range $container := $containers }}
+                    {{- $container_names = append $container_names $container.Name }}
+                {{- end }}
+                {{- $_ := set $network_access_containers $value ($container_names | uniq | sortAlpha) }}
+            {{- end }}
+            {{- $network_tag = $globals.config.default_network_access }}
+            {{- if hasKey $network_access_containers "internal" }}
+                {{- $network_tag = "internal" }}
+                {{- if hasKey $network_access_containers "external" }}
+# /!\ WARNING: conflicting NETWORK_ACCESS values for {{ $hostname }}{{ $path }}: "internal" on {{ $network_access_containers.internal | join ", " }}; "external" on {{ $network_access_containers.external | join ", " }}.
+#              Using "internal".
+                {{- end }}
+            {{- else if hasKey $network_access_containers "external" }}
+                {{- $network_tag = "external" }}
+            {{- end }}
+        {{- end }}
 
         {{- $loadbalance := groupByLabel $vpath_containers "com.github.nginx-proxy.nginx-proxy.loadbalance" | keys | first }}
         {{- $keepalive := groupByLabel $vpath_containers "com.github.nginx-proxy.nginx-proxy.keepalive" | keys | first | default "auto" }}
