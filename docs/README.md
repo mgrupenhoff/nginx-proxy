@@ -90,7 +90,7 @@ For each hostname entry, `external_http_port`, `external_https_port`, `path`, `p
 - `port` = default port
 - `proto` = "http"
 - `dest` = ""
-- `network_access` = the container's `NETWORK_ACCESS` value, or the global `DEFAULT_NETWORK_ACCESS` value (default: "external")
+- `network_access` = the `NETWORK_ACCESS` of the containers on that path (`internal` if they disagree), or the global `DEFAULT_NETWORK_ACCESS` value (default: "external")
 
 The `external_http_port` and `external_https_port` options define the external port on which the virtual host is accessible. See [Per-container external ports](#per-container-external-ports) for more details and examples.
 
@@ -352,6 +352,8 @@ deny all;
 ```
 
 When internal-only access is enabled, external clients will be denied with an `HTTP 403 Forbidden`
+
+`NETWORK_ACCESS` accepts `external` or `internal` (case-sensitive); any other non-empty value is ignored, with a warning in the generated configuration. When containers proxied on the same host and path set different values, `internal` wins, with a warning. A path with no valid value from its containers uses `DEFAULT_NETWORK_ACCESS`.
 
 To restrict every container to the internal network unless it says otherwise, set `DEFAULT_NETWORK_ACCESS=internal` on the `nginx-proxy` container (or on the docker-gen container in a [separate containers setup](#separate-containers)). Containers that should stay reachable from the public internet then opt out with `NETWORK_ACCESS=external`. `DEFAULT_NETWORK_ACCESS` accepts `external` (the default) or `internal`; any other value is treated as `external`, with a warning in the generated configuration.
 
